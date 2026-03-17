@@ -1,3 +1,5 @@
+/* eslint-disable @typescript-eslint/no-require-imports */
+require("dotenv").config({ path: ".env.local" });
 const http = require("http");
 const next = require("next");
 const { Server } = require("socket.io");
@@ -6,7 +8,8 @@ const crypto = require("crypto");
 process.chdir(__dirname);
 
 const dev = process.env.NODE_ENV !== "production";
-const hostname = "0.0.0.0";
+const hostname =
+  process.env.HOSTNAME || (dev ? "localhost" : "0.0.0.0");
 const port = parseInt(process.env.PORT || "3000", 10);
 
 const app = next({ dev, hostname, port, dir: __dirname });
@@ -65,7 +68,7 @@ app.prepare().then(() => {
       const payload = verifySocketToken(token);
       socket.data.userId = payload.userId;
       nextMiddleware();
-    } catch (error) {
+    } catch {
       nextMiddleware(new Error("unauthorized"));
     }
   });
@@ -143,9 +146,7 @@ app.prepare().then(() => {
     });
   });
 
-  server.listen(port, hostname, (error) => {
-    if (error) throw error;
-    // eslint-disable-next-line no-console
+  server.listen(port, hostname, () => {
     console.log(`> Ready on http://${hostname}:${port}`);
   });
 });

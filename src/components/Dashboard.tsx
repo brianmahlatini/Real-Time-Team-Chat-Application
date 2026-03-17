@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { SignInButton, UserButton, useUser } from "@clerk/nextjs";
+import { UserButton, useAuth, useUser } from "@clerk/nextjs";
+import Link from "next/link";
 import { apiFetch, uploadFile } from "@/lib/api";
 import { getSocket } from "@/lib/socketClient";
 import { cn } from "@/lib/utils";
@@ -21,6 +22,7 @@ type Message = {
   id: string;
   body: string;
   userId: string;
+  displayName?: string;
   attachments?: { url: string; name: string; type: string; size: number }[];
   reactions?: { emoji: string; userIds: string[] }[];
   createdAt: string;
@@ -39,15 +41,19 @@ type Notification = {
 };
 
 export default function Dashboard() {
-  const { user } = useUser();
-  const [booting, setBooting] = useState(true);
+  const { user, isLoaded: userLoaded } = useUser();
+  const { isLoaded, isSignedIn, sessionId } = useAuth();
+  const [booting, setBooting] = useState(false);
+  const [forceGuest, setForceGuest] = useState(false);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("");
   const [channels, setChannels] = useState<Channel[]>([]);
   const [activeChannelId, setActiveChannelId] = useState<string>("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loadingMessages, setLoadingMessages] = useState(false);
+  const loadingRef = useRef(false);
+  const cursorRef = useRef<string | null>(null);
+  const messageIdsRef = useRef<Set<string>>(new Set());
   const [composer, setComposer] = useState("");
   const [attachments, setAttachments] = useState<File[]>([]);
   const [threadParent, setThreadParent] = useState<Message | null>(null);
@@ -61,8 +67,17 @@ export default function Dashboard() {
   const [showNotifications, setShowNotifications] = useState(false);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [editingBody, setEditingBody] = useState("");
+  const bootstrappedSession = useRef<string | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const typingTimer = useRef<NodeJS.Timeout | null>(null);
+
+  const effectiveSignedIn =
+    (isLoaded && isSignedIn && user) ||
+    (forceGuest && process.env.NODE_ENV !== "production");
+  const effectiveSessionId = sessionId || (forceGuest ? "dev-guest" : null);
+  const effectiveUserId = user?.id || "dev-guest";
+  const [displayName, setDisplayName] = useState("");
 
   const activeChannel = useMemo(
     () => channels.find((channel) => channel.id === activeChannelId),
@@ -90,10 +105,11 @@ export default function Dashboard() {
   const fetchMessages = useCallback(
     async (reset = false) => {
       if (!activeWorkspaceId || !activeChannelId) return;
-      if (loadingMessages) return;
-      setLoadingMessages(true);
+      if (loadingRef.current) return;
+      loadingRef.current = true;
 
-      const cursor = reset ? "" : nextCursor || "";
+      if (reset) cursorRef.current = null;
+      const cursor = cursorRef.current || "";
       const query = new URLSearchParams({
         workspaceId: activeWorkspaceId,
         channelId: activeChannelId,
@@ -104,11 +120,20 @@ export default function Dashboard() {
       const data = await apiFetch<{ messages: Message[]; nextCursor: string | null }>(
         `/api/messages?${query.toString()}`
       );
-      setMessages((prev) => (reset ? data.messages : [...prev, ...data.messages]));
+      const normalized = [...data.messages].reverse();
+      if (reset) {
+        messageIdsRef.current = new Set(normalized.map((item) => item.id));
+        setMessages(normalized);
+      } else {
+        const filtered = normalized.filter((item) => !messageIdsRef.current.has(item.id));
+        filtered.forEach((item) => messageIdsRef.current.add(item.id));
+        setMessages((prev) => [...filtered, ...prev]);
+      }
       setNextCursor(data.nextCursor);
-      setLoadingMessages(false);
+      cursorRef.current = data.nextCursor;
+      loadingRef.current = false;
     },
-    [activeWorkspaceId, activeChannelId, nextCursor, loadingMessages]
+    [activeWorkspaceId, activeChannelId]
   );
 
   const fetchThreadMessages = useCallback(async (thread: Message) => {
@@ -133,7 +158,7 @@ export default function Dashboard() {
     const data = await apiFetch<{ messages: Message[]; nextCursor: string | null }>(
       `/api/messages?workspaceId=${activeWorkspaceId}&threadId=${resolvedThreadId}`
     );
-    setThreadMessages(data.messages);
+    setThreadMessages([...data.messages].reverse());
   }, [activeWorkspaceId, activeChannelId]);
 
   const handleSend = useCallback(async () => {
@@ -149,10 +174,14 @@ export default function Dashboard() {
         workspaceId: activeWorkspaceId,
         channelId: activeChannelId,
         body: composer,
+        displayName,
         attachments: uploaded,
       }),
     });
-    setMessages((prev) => [data.message, ...prev]);
+    if (!messageIdsRef.current.has(data.message.id)) {
+      messageIdsRef.current.add(data.message.id);
+      setMessages((prev) => [...prev, data.message]);
+    }
     setComposer("");
     setAttachments([]);
 
@@ -168,11 +197,12 @@ export default function Dashboard() {
         workspaceId: activeWorkspaceId,
         channelId: activeChannelId,
         body: composer,
+        displayName,
         parentMessageId: threadParent.id,
         threadId,
       }),
     });
-    setThreadMessages((prev) => [data.message, ...prev]);
+    setThreadMessages((prev) => [...prev, data.message]);
     setComposer("");
 
     const socket = await getSocket();
@@ -249,14 +279,39 @@ export default function Dashboard() {
   }, []);
 
   useEffect(() => {
+    if (isLoaded && userLoaded) return;
+    const timer = setTimeout(() => {
+      if (!isLoaded || !userLoaded) setForceGuest(true);
+    }, 2000);
+    return () => clearTimeout(timer);
+  }, [isLoaded, userLoaded]);
+
+  useEffect(() => {
+    if (!isLoaded && !forceGuest) {
+      setBooting(true);
+      return;
+    }
+    if (!effectiveSignedIn || !effectiveSessionId) {
+      setBooting(false);
+      return;
+    }
+    if (bootstrappedSession.current === effectiveSessionId) return;
+    bootstrappedSession.current = effectiveSessionId;
     const boot = async () => {
       setBooting(true);
-      await apiFetch("/api/bootstrap", { method: "POST" });
-      await fetchWorkspaces();
-      setBooting(false);
+      try {
+        await apiFetch("/api/bootstrap", { method: "POST" });
+        await fetchWorkspaces();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "";
+        if (message.toLowerCase().includes("unauthorized")) return;
+        throw error;
+      } finally {
+        setBooting(false);
+      }
     };
     boot();
-  }, [fetchWorkspaces]);
+  }, [fetchWorkspaces, isLoaded, forceGuest, effectiveSignedIn, effectiveSessionId]);
 
   useEffect(() => {
     if (!activeWorkspaceId) return;
@@ -268,12 +323,40 @@ export default function Dashboard() {
     if (!activeChannelId) return;
     setMessages([]);
     setNextCursor(null);
+    cursorRef.current = null;
+    messageIdsRef.current = new Set();
     fetchMessages(true);
   }, [activeChannelId, fetchMessages]);
 
   useEffect(() => {
+    if (!activeWorkspaceId || !activeChannelId) return;
+    const interval = setInterval(() => {
+      fetchMessages(true);
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [activeWorkspaceId, activeChannelId, fetchMessages]);
+
+  useEffect(() => {
     if (!searchQuery) setSearchResults([]);
   }, [searchQuery]);
+
+  useEffect(() => {
+    const key = "pulsework_display_name";
+    const stored = typeof window !== "undefined" ? sessionStorage.getItem(key) : "";
+    if (stored) {
+      setDisplayName(stored);
+      return;
+    }
+    const randomId = Math.floor(Math.random() * 9000) + 1000;
+    const generated =
+      user?.fullName || user?.username || `Guest-${randomId}`;
+    setDisplayName(generated);
+    if (typeof window !== "undefined") sessionStorage.setItem(key, generated);
+  }, [user?.fullName, user?.username]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length]);
 
   useEffect(() => {
     let socketInstance: Awaited<ReturnType<typeof getSocket>> | null = null;
@@ -285,9 +368,10 @@ export default function Dashboard() {
       });
 
       socketInstance.on("message:new", (message: Message) => {
-        setMessages((prev) =>
-          prev.find((item) => item.id === message.id) ? prev : [message, ...prev]
-        );
+        if (!messageIdsRef.current.has(message.id)) {
+          messageIdsRef.current.add(message.id);
+          setMessages((prev) => [...prev, message]);
+        }
       });
       socketInstance.on("message:updated", (message: Message) => {
         setMessages((prev) =>
@@ -331,8 +415,8 @@ export default function Dashboard() {
   }, [activeWorkspaceId, activeChannelId]);
 
   const typedUsers = useMemo(() => {
-    return Object.keys(typingUsers).filter((id) => typingUsers[id] && id !== user?.id);
-  }, [typingUsers, user?.id]);
+    return Object.keys(typingUsers).filter((id) => typingUsers[id] && id !== effectiveUserId);
+  }, [typingUsers, effectiveUserId]);
 
   const handleSearch = useCallback(async () => {
     if (!activeWorkspaceId || !searchQuery.trim()) return;
@@ -350,7 +434,16 @@ export default function Dashboard() {
     );
   }
 
-  if (!user) {
+  if (!userLoaded || !isLoaded) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-neutral-200">
+        <Loader2 className="h-6 w-6 animate-spin" />
+        <span className="ml-3 text-sm text-neutral-400">Loading workspace...</span>
+      </div>
+    );
+  }
+
+  if (!effectiveSignedIn) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-neutral-950 text-neutral-100">
         <div className="max-w-lg rounded-2xl border border-neutral-800 bg-neutral-900 p-10">
@@ -360,11 +453,12 @@ export default function Dashboard() {
             real time.
           </p>
           <div className="mt-6">
-            <SignInButton mode="modal">
-              <button className="inline-flex items-center gap-2 rounded-full bg-indigo-500 px-4 py-2 text-sm font-semibold text-white">
-                Continue with Clerk
-              </button>
-            </SignInButton>
+            <Link
+              href="/sign-in"
+              className="inline-flex items-center gap-2 rounded-full bg-indigo-500 px-4 py-2 text-sm font-semibold text-white"
+            >
+              Continue with Clerk
+            </Link>
           </div>
         </div>
       </div>
@@ -494,7 +588,9 @@ export default function Dashboard() {
                     <div className="flex items-start justify-between">
                       <div>
                         <p className="text-sm font-semibold text-neutral-100">
-                          {message.userId === user?.id ? "You" : message.userId.slice(0, 8)}
+                          {message.userId === effectiveUserId
+                            ? "You"
+                            : message.displayName || message.userId.slice(0, 8)}
                         </p>
                         {editingMessageId === message.id ? (
                           <div className="mt-2 flex gap-2">
@@ -541,7 +637,7 @@ export default function Dashboard() {
                       </div>
                       <div className="flex gap-2 opacity-0 transition group-hover:opacity-100">
                         <button
-                          onClick={() => handleReaction(message.id, "🔥")}
+                          onClick={() => handleReaction(message.id, "\uD83D\uDD25")}
                           className="rounded-full border border-neutral-800 px-2 py-1 text-xs"
                         >
                           🔥
@@ -555,7 +651,7 @@ export default function Dashboard() {
                         >
                           <MessageSquareQuote className="h-4 w-4" />
                         </button>
-                        {message.userId === user?.id && (
+                        {message.userId === effectiveUserId && (
                           <button
                             onClick={() => {
                               setEditingMessageId(message.id);
@@ -566,7 +662,7 @@ export default function Dashboard() {
                             Edit
                           </button>
                         )}
-                        {message.userId === user?.id && (
+                        {message.userId === effectiveUserId && (
                           <button
                             onClick={async () => {
                               await apiFetch(`/api/messages/${message.id}`, {
@@ -593,6 +689,7 @@ export default function Dashboard() {
                     {typedUsers.length} teammate(s) typing...
                   </p>
                 )}
+                <div ref={bottomRef} />
               </div>
 
               <div className="border-t border-neutral-900 px-6 py-4">
@@ -637,7 +734,9 @@ export default function Dashboard() {
                   {threadMessages.map((message) => (
                     <div key={message.id} className="rounded-xl border border-neutral-900 p-3">
                       <p className="text-xs text-neutral-500">
-                        {message.userId === user?.id ? "You" : message.userId.slice(0, 8)}
+                        {message.userId === effectiveUserId
+                          ? "You"
+                          : message.displayName || message.userId.slice(0, 8)}
                       </p>
                       <p className="text-sm text-neutral-200">{message.body}</p>
                     </div>

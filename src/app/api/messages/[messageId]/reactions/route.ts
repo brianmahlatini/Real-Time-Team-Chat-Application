@@ -31,8 +31,8 @@ export async function POST(
     return NextResponse.json({ error: "Not a member" }, { status: 403 });
   }
 
-  const reactions = message.reactions || [];
-  const reaction = reactions.find((item) => item.emoji === payload.emoji);
+  const reactions = (message.reactions || []) as { emoji: string; userIds: string[] }[];
+  const reaction = reactions.find((item: { emoji: string; userIds: string[] }) => item.emoji === payload.emoji);
   if (reaction) {
     const exists = reaction.userIds.includes(userId);
     reaction.userIds = exists

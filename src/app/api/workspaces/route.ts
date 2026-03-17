@@ -16,9 +16,13 @@ export async function GET() {
 
   const memberships = await Membership.find({ userId }).populate("workspaceId");
   const workspaces = memberships.map((membership) => {
-    const workspace = membership.workspaceId as typeof Workspace & { _id: unknown };
+    const workspace = membership.workspaceId as {
+      _id: unknown;
+      name: string;
+      slug: string;
+    };
     return {
-      id: workspace._id.toString(),
+      id: String(workspace._id),
       name: workspace.name,
       slug: workspace.slug,
       role: membership.role,

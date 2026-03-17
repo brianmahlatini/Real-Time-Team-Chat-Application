@@ -1,6 +1,7 @@
 export async function apiFetch<T>(path: string, options: RequestInit = {}) {
   const response = await fetch(path, {
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    credentials: "include",
     ...options,
   });
 

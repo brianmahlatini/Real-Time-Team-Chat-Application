@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/db";
-import { requireUser, getUserProfile } from "@/lib/auth";
+import { getUserProfile, requireUser } from "@/lib/auth";
 import Workspace from "@/models/Workspace";
 import Membership from "@/models/Membership";
 import Channel from "@/models/Channel";

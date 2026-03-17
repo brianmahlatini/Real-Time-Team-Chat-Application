@@ -11,6 +11,7 @@ const MessageSchema = z.object({
   workspaceId: z.string(),
   channelId: z.string(),
   body: z.string().min(1),
+  displayName: z.string().optional(),
   attachments: z
     .array(
       z.object({
@@ -59,6 +60,7 @@ export async function GET(request: Request) {
       id: message._id.toString(),
       body: message.body,
       userId: message.userId,
+      displayName: message.displayName || "",
       attachments: message.attachments,
       reactions: message.reactions,
       createdAt: message.createdAt,
@@ -89,6 +91,7 @@ export async function POST(request: Request) {
     threadId: payload.threadId,
     parentMessageId: payload.parentMessageId,
     userId,
+    displayName: payload.displayName || "",
     body: payload.body,
     attachments: payload.attachments || [],
   });
@@ -123,6 +126,7 @@ export async function POST(request: Request) {
       id: message._id.toString(),
       body: message.body,
       userId: message.userId,
+      displayName: message.displayName || profile?.fullName || "",
       attachments: message.attachments,
       reactions: message.reactions,
       createdAt: message.createdAt,

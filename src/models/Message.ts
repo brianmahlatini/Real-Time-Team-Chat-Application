@@ -25,6 +25,7 @@ const MessageSchema = new Schema(
     threadId: { type: Schema.Types.ObjectId, ref: "Thread", index: true },
     parentMessageId: { type: Schema.Types.ObjectId, ref: "Message", index: true },
     userId: { type: String, index: true },
+    displayName: { type: String },
     body: { type: String, required: true },
     attachments: { type: [AttachmentSchema], default: [] },
     reactions: { type: [ReactionSchema], default: [] },
